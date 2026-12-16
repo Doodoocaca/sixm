@@ -625,7 +625,7 @@ pub(crate) struct Placed {
     dressing: HashMap<Guid, Dressing>,
     /// Each resource's people whose clothes couldn't be put on, by place in
     /// its list: the clothes, and the key of the person's own look.
-    fallen: BTreeMap<String, HashMap<usize, (crate::outfit::Look, Option<u32>)>>,
+    fallen: BTreeMap<String, HashMap<usize, Fallen>>,
 }
 
 /// How long a placed person's clothes may take to go on before it is made
@@ -793,20 +793,25 @@ impl Dressing {
     }
 }
 
+/// A placed person whose clothes couldn't be put on: the person and the
+/// clothes asked for it then, and the key of its own look.
+#[derive(Clone, Debug, PartialEq)]
+struct Fallen {
+    asked: Want,
+    look: crate::outfit::Look,
+    key: Option<u32>,
+}
+
 /// `want` as it is to be made: a person whose clothes couldn't be put on
 /// (`fallen`, by its place in the list) is made undressed in its own look for
-/// as long as the same clothes are asked for; one whose clothes changed, or
-/// that is no longer asked for, is forgotten there.
-fn as_made(
-    want: &[Want],
-    looks: &[Option<crate::outfit::Look>],
-    fallen: &mut HashMap<usize, (crate::outfit::Look, Option<u32>)>,
-) -> Vec<Want> {
-    fallen.retain(|&i, (look, _)| looks.get(i).and_then(Option::as_ref) == Some(look) && want.get(i).is_some_and(|w| w.dressed));
+/// as long as the same person is asked for in the same clothes. Another
+/// person in that place, other clothes, or none, and it's forgotten there.
+fn as_made(want: &[Want], looks: &[Option<crate::outfit::Look>], fallen: &mut HashMap<usize, Fallen>) -> Vec<Want> {
+    fallen.retain(|&i, f| want.get(i) == Some(&f.asked) && looks.get(i).and_then(Option::as_ref) == Some(&f.look));
     want.iter()
         .enumerate()
         .map(|(i, w)| match fallen.get(&i) {
-            Some(&(_, key)) => Want { dressed: false, preset: w.preset.or(key), ..*w },
+            Some(f) => Want { dressed: false, preset: w.preset.or(f.key), ..*w },
             None => *w,
         })
         .collect()
@@ -898,7 +903,9 @@ impl Placed {
                 here.insert(ped);
                 let d = self.dressing.entry(ped).or_default();
                 if let Turn::MakeAgain(key) = d.step(&mut GameWardrobe(m), ped, model, look) {
-                    self.fallen.entry(owner.clone()).or_default().insert(i, (look.clone(), key));
+                    // A person being dressed is made as asked: `want[i]` is the script's.
+                    let f = Fallen { asked: want[i], look: look.clone(), key };
+                    self.fallen.entry(owner.clone()).or_default().insert(i, f);
                 }
             }
         }
@@ -1625,7 +1632,8 @@ mod tests {
         let dressed = |x| Want { dressed: true, model: 7, ..spot(x) };
         let want = [dressed(0.0), dressed(1.0)];
         let (shirt, hat) = (clothes(&[SHIRT]), clothes(&[HAT]));
-        let mut fallen = HashMap::from([(1, (shirt.clone(), Some(KEY)))]);
+        let fell = |asked: Want, look: &crate::outfit::Look| Fallen { asked, look: look.clone(), key: Some(KEY) };
+        let mut fallen = HashMap::from([(1, fell(want[1], &shirt))]);
         // The second's shirt failed: made undressed, in its own look.
         let made = as_made(&want, &[Some(hat.clone()), Some(shirt.clone())], &mut fallen);
         assert_eq!(made[0], want[0]);
@@ -1634,10 +1642,33 @@ mod tests {
         assert_eq!(as_made(&want, &[Some(hat.clone()), Some(shirt.clone())], &mut fallen), made);
         // A look of the script's own wins over the read key.
         let keyed = [dressed(0.0), Want { preset: Some(7), ..dressed(1.0) }];
-        assert_eq!(as_made(&keyed, &[None, Some(shirt.clone())], &mut fallen)[1].preset, Some(7));
+        let mut once = HashMap::from([(1, fell(keyed[1], &shirt))]);
+        assert_eq!(as_made(&keyed, &[None, Some(shirt.clone())], &mut once)[1].preset, Some(7));
         // Other clothes: dressed again, and forgotten.
         let made = as_made(&want, &[Some(hat.clone()), Some(hat)], &mut fallen);
         assert_eq!(made[1], want[1]);
         assert!(fallen.is_empty());
+    }
+
+    #[test]
+    fn a_failure_stays_with_the_person_it_was_for() {
+        let dressed = |x| Want { dressed: true, model: 7, ..spot(x) };
+        let shirt = clothes(&[SHIRT]);
+        let looks = [Some(shirt.clone())];
+        let fell = Fallen { asked: dressed(0.0), look: shirt.clone(), key: Some(KEY) };
+        // Another model in that place, in the same clothes: dressed, not undressed.
+        let mut fallen = HashMap::from([(0, fell.clone())]);
+        let other = [Want { model: 8, ..dressed(0.0) }];
+        assert_eq!(as_made(&other, &looks, &mut fallen), other);
+        assert!(fallen.is_empty());
+        // Somewhere else, or with another look of its own: the same.
+        for moved in [dressed(5.0), Want { preset: Some(9), ..dressed(0.0) }] {
+            let mut fallen = HashMap::from([(0, fell.clone())]);
+            assert_eq!(as_made(&[moved], &looks, &mut fallen), [moved]);
+            assert!(fallen.is_empty());
+        }
+        // The same person as before: still made undressed.
+        let mut fallen = HashMap::from([(0, fell)]);
+        assert!(!as_made(&[dressed(0.0)], &looks, &mut fallen)[0].dressed);
     }
 }
