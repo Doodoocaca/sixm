@@ -55,6 +55,9 @@ pub(crate) struct Want {
     pub at: [f32; 3],
     pub heading: f32,
     pub model: u64,
+    /// The key of its look (`skin.preset`): the same clothes and face. None:
+    /// the game picks a look.
+    pub preset: Option<u32>,
 }
 
 /// `race.organizers({{x=, y=, z=, heading=, model="hex"}, ...})`.
@@ -110,11 +113,25 @@ fn parse_within(
             }
             _ => return Err(mlua::Error::runtime("an organizer's model is a hex string")),
         };
+        let preset = match t.get::<Value>("preset")? {
+            Value::Nil => None,
+            Value::String(s) => Some(preset_key(&s.to_str()?)?),
+            _ => return Err(mlua::Error::runtime("a preset is 8 hex digits, as skin.preset gives it")),
+        };
         if out.len() < most {
-            out.push(Want { at, heading: heading.rem_euclid(360.0), model });
+            out.push(Want { at, heading: heading.rem_euclid(360.0), model, preset });
         }
     }
     Ok(out)
+}
+
+/// A look's key as `skin.preset` writes it: 8 hex digits.
+fn preset_key(text: &str) -> mlua::Result<u32> {
+    let bad = || mlua::Error::runtime(format!("preset {text} is not 8 hex digits"));
+    if text.len() != 8 {
+        return Err(bad());
+    }
+    u32::from_str_radix(text, 16).map_err(|_| bad())
 }
 
 /// Whether `asked` more people fit with those already asked for by the race
@@ -686,7 +703,7 @@ fn ask(m: &Mod, w: &Want) -> Ask {
         || m.call(larp_mod_api::natives::IS_MODEL_A_PED, &larp_mod_api::Args::new().u64(w.model)).map(|r| r.bool()),
         || world::load_model(m, w.model),
         crate::pool::ped_snapshot,
-        || world::request_ped(m, w.model, at, w.heading),
+        || world::request_ped_with_preset(m, w.model, at, w.heading, w.preset).0,
     )
 }
 
@@ -850,7 +867,7 @@ mod tests {
     use super::*;
 
     fn spot(x: f32) -> Want {
-        Want { at: [x, 0.0, 0.0], heading: 0.0, model: DEFAULT_MODEL }
+        Want { at: [x, 0.0, 0.0], heading: 0.0, model: DEFAULT_MODEL, preset: None }
     }
 
     fn lua_list(code: &str) -> mlua::Result<Vec<Want>> {
@@ -862,7 +879,7 @@ mod tests {
     #[test]
     fn a_placed_person_needs_a_model_and_a_list_has_at_most_sixteen() {
         let w = lua_list("return {{x=1, y=2, z=3, heading=-90, model='0c5b4035'}}").unwrap();
-        assert_eq!(w, [Want { at: [1.0, 2.0, 3.0], heading: 270.0, model: 0x0c5b_4035 }]);
+        assert_eq!(w, [Want { at: [1.0, 2.0, 3.0], heading: 270.0, model: 0x0c5b_4035, preset: None }]);
         assert!(lua_list("return {{x=1, y=2, z=3}}").is_err(), "no model is refused, not made a visitor");
         assert!(lua_list("return {{x=1, y=2, z=3, model='zz'}}").is_err());
         assert!(lua_list("return {{x=1, y=2, z=3, model=5}}").is_err());
@@ -873,6 +890,19 @@ mod tests {
         // A list too long is refused whole, not cut to what fits.
         assert!(lua_list(&many(PER_RESOURCE + 1)).is_err());
         assert!(lua_list("return {}").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_placed_person_keeps_the_look_it_is_given() {
+        let w = lua_list("return {{x=1, y=2, z=3, model='0c5b4035', preset='C3CF4581'}}").unwrap();
+        assert_eq!(w[0].preset, Some(0xc3cf_4581));
+        // A different look is a different list: the person is made again.
+        let other = lua_list("return {{x=1, y=2, z=3, model='0c5b4035', preset='00000001'}}").unwrap();
+        assert_ne!(w, other);
+        assert!(lua_list("return {{x=1, y=2, z=3, model='1', preset='c3cf458'}}").is_err(), "7 digits");
+        assert!(lua_list("return {{x=1, y=2, z=3, model='1', preset='c3cf45811'}}").is_err(), "9 digits");
+        assert!(lua_list("return {{x=1, y=2, z=3, model='1', preset='zzzzzzzz'}}").is_err());
+        assert!(lua_list("return {{x=1, y=2, z=3, model='1', preset=5}}").is_err());
     }
 
     #[test]
@@ -1079,8 +1109,8 @@ mod tests {
             .eval()
             .unwrap();
         let w = parse(&list, MOST).unwrap();
-        assert_eq!(w[0], Want { at: [1.0, 2.0, 3.0], heading: 0.0, model: DEFAULT_MODEL });
-        assert_eq!(w[1], Want { at: [4.0, 5.0, 6.0], heading: 270.0, model: 0x0c5b_4035 });
+        assert_eq!(w[0], Want { at: [1.0, 2.0, 3.0], heading: 0.0, model: DEFAULT_MODEL, preset: None });
+        assert_eq!(w[1], Want { at: [4.0, 5.0, 6.0], heading: 270.0, model: 0x0c5b_4035, preset: None });
         let bad: Table = lua.load("return {{x=1, y=2}}").eval().unwrap();
         assert!(parse(&bad, MOST).is_err());
         let bad: Table = lua.load("return {{x=1, y=2, z=3, model='zz'}}").eval().unwrap();
