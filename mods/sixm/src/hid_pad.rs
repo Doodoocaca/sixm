@@ -35,7 +35,9 @@ impl Kind {
     pub(crate) fn of(vendor: u16, product: u16) -> Option<Kind> {
         match (vendor, product) {
             // DualShock 4 v1 and v2, and Sony's DS4 wireless adapter.
-            (0x054C, 0x05C4 | 0x09CC | 0x0BA0) => Some(Kind::Ds4),
+            // Not the Sony wireless adapter (0x0BA0): it sends reports with no pad
+            // paired, which would be read as a pad holding whatever it reports.
+            (0x054C, 0x05C4 | 0x09CC) => Some(Kind::Ds4),
             // DualSense and DualSense Edge.
             (0x054C, 0x0CE6 | 0x0DF2) => Some(Kind::DualSense),
             // Switch Pro (and 8BitDo pads in Switch mode).
@@ -341,6 +343,30 @@ mod win {
         *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
+    /// Whether a report from the pad at `path` is the one used: it is the
+    /// pad in use, or there is none, or that one has gone quiet.
+    fn takes_over(owner: Option<&[u16]>, path: &[u16], quiet: bool) -> bool {
+        owner.is_none_or(|o| o == path) || quiet
+    }
+
+    /// The pad at `path` is gone: if it was the one in use, its buttons and
+    /// sticks go with it (they stayed held until stale before).
+    fn forget(owner: &mut Option<Vec<u16>>, path: &[u16]) {
+        if owner.as_deref() == Some(path) {
+            *owner = None;
+            *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    #[test]
+    fn one_pad_at_a_time_and_the_next_only_when_it_goes_quiet() {
+        let (a, b) = ([1u16, 2].as_slice(), [3u16].as_slice());
+        assert!(takes_over(None, a, false), "the first pad sending");
+        assert!(takes_over(Some(a), a, false), "the pad in use");
+        assert!(!takes_over(Some(a), b, false), "a second pad is not mixed in");
+        assert!(takes_over(Some(a), b, true), "it takes over once the first is quiet");
+    }
+
     struct Dev {
         path: Vec<u16>,
         kind: Kind,
@@ -533,6 +559,10 @@ mod win {
         // Devices found not to be a pad sixm reads: never opened again.
         let mut not_pads: Vec<Vec<u16>> = Vec::new();
         let mut said: Vec<Vec<u16>> = Vec::new();
+        // The pad whose state is in LATEST: the first one sending. Another
+        // takes over only once it is gone or has gone quiet, so two pads are
+        // never mixed into one (that made presses flicker on and off).
+        let mut owner: Option<Vec<u16>> = None;
         let mut look = Instant::now();
         while RUN.load(Ordering::Acquire) {
             if Instant::now() >= look {
@@ -588,6 +618,7 @@ mod win {
                         d.pending = true;
                     } else {
                         note(format!("pad: {} disconnected", d.kind.name()));
+                        forget(&mut owner, &d.path);
                         d.close();
                     }
                 }
@@ -617,6 +648,7 @@ mod win {
                     }
                     d.pending = false;
                     note(format!("pad: {} disconnected", d.kind.name()));
+                    forget(&mut owner, &d.path);
                     d.close();
                     continue;
                 }
@@ -627,10 +659,12 @@ mod win {
                     kind => parse_sony(kind, d.buf.len(), report),
                 };
                 if let Some(pad) = parsed {
-                    *LATEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(Latest {
-                        pad,
-                        at: Instant::now(),
-                    });
+                    let mut latest = LATEST.lock().unwrap_or_else(|e| e.into_inner());
+                    let quiet = latest.as_ref().is_none_or(|l| l.at.elapsed() >= STALE);
+                    if takes_over(owner.as_deref(), &d.path, quiet) {
+                        owner = Some(d.path.clone());
+                        *latest = Some(Latest { pad, at: Instant::now() });
+                    }
                 }
             }
             devs.retain(|d| d.handle != INVALID_HANDLE_VALUE);
