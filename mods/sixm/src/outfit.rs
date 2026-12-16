@@ -445,6 +445,14 @@ impl own::Game for OwnGame<'_> {
         Some(own::Look { items, variants })
     }
 
+    fn read_drawn(&mut self, ped: Guid) -> Option<own::Look> {
+        // What the look others get is read from: each drawn piece the game
+        // confirms is worn, with its colour.
+        let records = variants::ordinary_records(ped, None)?;
+        let (items, variants) = confirmed_render(records, |item| wearing(self.m, ped, item))?;
+        Some(own::Look { items, variants })
+    }
+
     fn is_clothing(&mut self, ped: Guid, model: u64, item: u32) -> Option<bool> {
         variants::known_wearable(ped, model, item)
     }
