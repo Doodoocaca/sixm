@@ -16,6 +16,8 @@ mod variants;
 mod hat;
 #[path = "barber.rs"]
 mod barber;
+#[path = "outfit_strip.rs"]
+mod strip;
 #[allow(unused_imports)]
 pub use variants::{active_variants, variant_context};
 pub(crate) use own::{Look, MOST_ITEMS};
@@ -466,6 +468,10 @@ impl own::Game for OwnGame<'_> {
         );
     }
 
+    fn strip(&mut self, ped: Guid) -> Result<usize, String> {
+        strip::strip(ped)
+    }
+
     fn enqueue(
         &mut self,
         ped: Guid,
@@ -512,12 +518,12 @@ fn own_state() -> std::sync::MutexGuard<'static, own::Own> {
 }
 
 /// `skin.outfit(look)` from the script of `owner`: put these clothes on the
-/// player. Whether the build can do it is checked here, the rest in `own`.
-pub(crate) fn script_ask(m: &Mod, owner: &str, look: own::Look) -> Result<(), String> {
+/// player (with `replace`, after taking the rest off). Whether the build can do it is checked here, the rest in `own`.
+pub(crate) fn script_ask(m: &Mod, owner: &str, look: own::Look, replace: bool) -> Result<(), String> {
     if base().is_none() {
         return Err("clothes cannot be changed on this game build".into());
     }
-    own_state().ask(&mut OwnGame { m }, owner, look)
+    own_state().ask_as(&mut OwnGame { m }, owner, look, replace)
 }
 
 /// `skin.outfit()`: what the player wears now.
