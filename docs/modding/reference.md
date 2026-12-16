@@ -120,7 +120,8 @@ A server player has `id`, `name`, `key`, `zone` and, when known, `pos={x,y,z}` a
 | `commands` | none | The running resources' own commands in this game, `{name, help, usage, details, complete, resource}`, restricted ones left out. | `commands()` |
 | `files.read` | `path` | Exact bundle text key to string or nil; not decoded browser assets. | `files.read("data.json")` |
 | `weapon_step` | `key?` | Weapons resource only. Verified server selection or nil to poll. Returns waiting or a final status. | `weapon_step(nil)` |
-| `skin.set` | `hex` | Void. Request a ped by 64-bit hex string; optional `0x`. Invalid hex raises. | `skin.set(pedHex)` |
+| `skin.set` | `hex, preset?` | Void. Request a ped by 64-bit hex string; optional `0x`. `preset`: the key of its look, as `skin.preset` gave it, for the same clothes and face again (without one, or one the model doesn't have, the game picks a look at random). Invalid hex raises. | `skin.set(pedHex, "c3cf4581")` |
+| `skin.preset` | none | 8-digit hex key of the look of the ped the player plays now, or nil (their own character, or unreadable on this build). | `skin.preset()` |
 | `skin.reset` | none | Void. Request return to original appearance. | `skin.reset()` |
 | `skin.current` | none | 16-digit hex model string or nil. | `skin.current()` |
 | `weapon.current` | none | The weapon in your own hand as 8 or more lower-case hex digits without a prefix (`"362c337e"`), matching the weapons resource’s names. Bare hands are `"5595784f"`; nil means there is no player yet or the value is unknown. Read from the game on each call and nothing is kept, so calling it every frame is safe. A server's `player(id).weapon` is what a player's game told it, so there it is only a claim. | `weapon.current()` |
