@@ -238,6 +238,8 @@ struct Shared {
     /// The people each other resource placed (`peds.place`), by resource
     /// name, and when each last changed them.
     placed_peds: BTreeMap<String, Vec<crate::race_organizers::Want>>,
+    /// The look of each person a resource placed, in its order (`peds.presets`).
+    placed_looks: BTreeMap<String, Vec<Option<u32>>>,
     placed_changed: BTreeMap<String, std::time::Instant>,
     /// `race.seat` and `race.ghost` since the last frame.
     race_seat: Option<Option<u32>>,
@@ -694,6 +696,19 @@ fn placed_peds(vm: &Vm, shared: &Rc<RefCell<Shared>>, supported: bool) -> Result
             sh.placed_peds.insert(owner.clone(), want);
         }
         Ok((true, None))
+    })?;
+    let (looks_shared, owner) = (shared.clone(), vm.name().to_owned());
+    vm.function("peds", "presets", move |lua, ()| {
+        let t = lua.create_table()?;
+        if let Some(looks) = looks_shared.borrow().placed_looks.get(&owner) {
+            for (i, look) in looks.iter().enumerate() {
+                match look {
+                    Some(key) => t.raw_set(i + 1, format!("{key:08x}"))?,
+                    None => t.raw_set(i + 1, false)?,
+                }
+            }
+        }
+        Ok(t)
     })?;
     let (shared, owner) = (shared.clone(), vm.name().to_owned());
     vm.function("peds", "clear", move |_, ()| {
@@ -1685,8 +1700,10 @@ pub fn tick(m: &Mod, client: Option<&Client>, view: Option<View>) {
             let running = |owner: &str| rt.running.contains_key(owner);
             rt.placed_peds.tick(m, &rt.race_organizers, &s.placed_peds, running);
         }
+        let looks = rt.placed_peds.looks(crate::outfit::preset_of);
         {
             let mut s = rt.shared.borrow_mut();
+            s.placed_looks = looks;
             if let Some(car) = s.race_seat.take() {
                 // Out of the race (left, finished): a move to its grid not
                 // yet started never comes.

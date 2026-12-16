@@ -12,7 +12,7 @@
 //! people: only one of them asks the game for a person at a time, and none
 //! looks at, or removes, a person another holds.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use larp_mod_api::natives as n;
@@ -396,6 +396,12 @@ impl Organizers {
         self.list.iter().filter_map(|o| if let State::Here { ped, .. } = o.state { Some(ped) } else { None }).collect()
     }
 
+    /// The person for each one asked for, in the order asked: none while
+    /// not here yet.
+    fn peds(&self) -> Vec<Option<Guid>> {
+        self.list.iter().map(|o| if let State::Here { ped, .. } = o.state { Some(ped) } else { None }).collect()
+    }
+
     /// Those, and the other sets' people: none of them is looked for or
     /// removed here.
     fn held_with_others(&self) -> HashSet<Guid> {
@@ -604,6 +610,9 @@ impl Organizers {
 #[derive(Default)]
 pub(crate) struct Placed {
     by_owner: BTreeMap<String, Organizers>,
+    /// The look read of each person here, once it could be read: a person
+    /// just made may not have one yet, so a failed read is tried again.
+    looks: HashMap<Guid, u32>,
 }
 
 impl Placed {
@@ -652,6 +661,37 @@ impl Placed {
             }
         }
         self.by_owner.retain(|_, set| !set.idle());
+    }
+
+    /// The look of each person every resource placed, in the order it asked
+    /// for them (`peds.presets`): the key `skin.preset` gives, or none while
+    /// a person isn't here yet or its look can't be read. `read` is
+    /// [`crate::outfit::preset_of`] in the game.
+    pub(crate) fn looks(
+        &mut self,
+        read: impl Fn(Guid) -> Option<Option<u32>>,
+    ) -> BTreeMap<String, Vec<Option<u32>>> {
+        let mut here = HashSet::new();
+        let mut out = BTreeMap::new();
+        for (owner, set) in &self.by_owner {
+            let looks = set
+                .peds()
+                .into_iter()
+                .map(|ped| {
+                    let ped = ped?;
+                    here.insert(ped);
+                    if let Some(&key) = self.looks.get(&ped) {
+                        return Some(key);
+                    }
+                    let key = read(ped).flatten()?;
+                    self.looks.insert(ped, key);
+                    Some(key)
+                })
+                .collect();
+            out.insert(owner.clone(), looks);
+        }
+        self.looks.retain(|ped, _| here.contains(ped));
+        out
     }
 
     /// `owner`'s people given up now, at once where they have stood their
@@ -865,6 +905,30 @@ impl Placed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_look_of_each_placed_person_is_read_until_it_can_be_and_then_kept() {
+        let ped = |low| Guid { low, high: 1 };
+        let mut placed = Placed::default();
+        placed.stand("shop", spot(1.0), ped(1));
+        placed.stand("shop", spot(2.0), ped(2));
+        placed.by_owner.get_mut("shop").unwrap().list.push(Organizer::new(spot(3.0)));
+        // The first has a look, the second none yet, the third isn't here.
+        let reads = std::cell::Cell::new(0);
+        let read = |g: Guid| {
+            reads.set(reads.get() + 1);
+            (g == ped(1)).then_some(Some(0xc3cf_4581))
+        };
+        assert_eq!(placed.looks(read)["shop"], [Some(0xc3cf_4581), None, None]);
+        assert_eq!(reads.get(), 2);
+        // Kept once read; the one not read yet is asked again, and now has one.
+        let later = |g: Guid| (g == ped(2)).then_some(Some(7));
+        assert_eq!(placed.looks(later)["shop"], [Some(0xc3cf_4581), Some(7), None]);
+        // A person gone takes its look with it.
+        placed.by_owner.get_mut("shop").unwrap().list.remove(0);
+        assert_eq!(placed.looks(|_| None)["shop"], [Some(7), None]);
+        assert!(!placed.looks.contains_key(&ped(1)));
+    }
 
     fn spot(x: f32) -> Want {
         Want { at: [x, 0.0, 0.0], heading: 0.0, model: DEFAULT_MODEL, preset: None }
