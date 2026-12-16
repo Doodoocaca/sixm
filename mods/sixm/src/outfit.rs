@@ -573,17 +573,17 @@ pub(crate) fn script_read(m: &Mod) -> Result<own::Look, String> {
 }
 
 /// Takes the clothes and accessories off a ped this game made (a placed
-/// person), never its body, face or hair, and only the categories whose every
-/// drawn piece is one of `may_go`: what came off and what stayed, or why none
-/// did.
-pub(crate) fn strip_ped(ped: Guid, may_go: &[u32]) -> Result<strip::Stripped, String> {
-    strip::strip(ped, Some(may_go))
+/// person), never its body, face or hair: what came off, or why none did.
+/// Nothing needs to go back on it: a person SixM made can be made again.
+pub(crate) fn strip_ped(ped: Guid) -> Result<strip::Stripped, String> {
+    strip::strip(ped, None)
 }
 
 /// What `ped` is drawn in now, its model's own pieces too, if all of it can
 /// be read: what the look others get is read from, each drawn piece the game
-/// confirms is worn, with its colour.
-pub(crate) fn read_drawn(m: &Mod, ped: Guid) -> Option<Look> {
+/// confirms is worn, with its colour. Only for the player: on a placed person
+/// it was followed by the game reading freed memory once the person went.
+fn read_drawn(m: &Mod, ped: Guid) -> Option<Look> {
     let records = variants::ordinary_records(ped, None)?;
     let (items, variants) = confirmed_render(records, |item| wearing(m, ped, item))?;
     Some(Look { items, variants })
@@ -688,11 +688,6 @@ impl Dressed {
     /// How many items it was dressed in.
     pub fn count(&self) -> usize {
         self.verified
-    }
-
-    /// Whether nothing it was given before is left to take off.
-    pub(crate) fn settled(&self) -> bool {
-        self.managed.iter().all(|i| self.items.contains(i))
     }
 }
 
