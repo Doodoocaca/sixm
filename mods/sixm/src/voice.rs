@@ -93,29 +93,34 @@ fn decode(v: &serde_json::Value) -> Option<Preferences> {
     valid(p).then_some(p)
 }
 
-/// Settings read from this PC's file. A level saved before the limits were
-/// lowered (up to 400% and 200%) is brought into them, not refused: a refused
-/// file starts voice off.
+/// The levels allowed before they were lowered: a file saved then may hold any of them.
+const OLD_MIC_LEVELS: std::ops::RangeInclusive<u64> = 50..=400;
+const OLD_OUTPUT_LEVELS: std::ops::RangeInclusive<u64> = 0..=200;
+
+/// Settings read from this PC's file. A level that was valid before the limits
+/// were lowered (up to 400% and 200%) is brought down to the new top, not
+/// refused: a refused file starts voice off. Anything else is not fixed up,
+/// so a broken file still fails and leaves voice (and hot mic) off.
 fn decode_saved(v: &serde_json::Value) -> Option<Preferences> {
     let mut v = v.clone();
-    for (key, levels) in [("mic", MIC_LEVELS), ("output", OUTPUT_LEVELS)] {
-        if let Some(n) = v[key].as_u64() {
-            let n = n.clamp(u64::from(*levels.start()), u64::from(*levels.end()));
-            v[key] = (n - n % u64::from(LEVEL_STEP)).into();
+    for (key, old, now) in [("mic", OLD_MIC_LEVELS, MIC_LEVELS), ("output", OLD_OUTPUT_LEVELS, OUTPUT_LEVELS)] {
+        if let Some(n) = v[key].as_u64().filter(|n| old.contains(n) && n.is_multiple_of(u64::from(LEVEL_STEP))) {
+            v[key] = n.min(u64::from(*now.end())).into();
         }
     }
     decode(&v)
 }
 
+/// The voice settings for the Settings page. They are kept on this PC and
+/// read at start, so they can be changed off a server or on one without
+/// voice too (`running` says whether this server runs it).
 pub fn settings_model() -> serde_json::Value {
-    if !crate::resources::voice_running() { return serde_json::Value::Null; }
     let levels = |r: std::ops::RangeInclusive<u16>| [*r.start(), *r.end()];
-    serde_json::json!({"current":encode(preferences()),"defaults":encode(Preferences::default()),
+    serde_json::json!({"current":encode(preferences()),"defaults":encode(Preferences::default()),"running":crate::resources::voice_running(),
         "levels":{"mic":levels(MIC_LEVELS),"output":levels(OUTPUT_LEVELS)}})
 }
 
 pub fn save_settings(m: &Mod, body: &serde_json::Value) -> Result<(), String> {
-    if !crate::resources::voice_running() { return Err("This server isn't running the voice resource.".into()); }
     if body["previousHot"].as_bool() != Some(HOT.load(Ordering::Acquire)) {
         return Err("Voice settings changed. Reopen settings.".into());
     }
@@ -1451,8 +1456,26 @@ mod tests {
             assert!(output == 150 || decode(&old).is_none(), "the Settings page may not save it");
         }
         assert!(decode(&serde_json::json!({"enabled": true, "mic": 250, "output": 100})).is_none());
-        assert_eq!(decode_saved(&serde_json::json!({"enabled": true, "mic": 10, "output": 0})).map(|p| p.mic), Some(50));
         assert_eq!((Preferences::default().mic, Preferences::default().output), (100, 100));
+    }
+
+    #[test]
+    fn a_broken_voice_file_is_not_fixed_up_and_leaves_hot_mic_off() {
+        // Levels no build ever saved: too low, too high, or off the 25% steps.
+        for (mic, output) in [(10, 100), (425, 100), (260, 100), (100, 225), (100, 110)] {
+            let broken = serde_json::json!({"enabled": true, "hotMic": true, "mic": mic, "output": output});
+            assert_eq!(decode_saved(&broken), None, "mic {mic}, output {output}");
+        }
+        // A file from before the lower limits, hot mic and all, still loads.
+        let old = serde_json::json!({"enabled": true, "hotMic": true, "mic": 400, "output": 200});
+        assert_eq!(decode_saved(&old).map(|p| (p.hot_mic, p.mic, p.output)), Some((true, 150, 150)));
+        // And a file that fails to load starts voice off.
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("sixm-voice-broken-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(PREF_FILE), br#"{"enabled":true,"hotMic":true,"mic":260,"output":100}"#).unwrap();
+        assert!(load_preferences(&dir).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
