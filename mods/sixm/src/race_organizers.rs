@@ -1061,6 +1061,10 @@ impl Placed {
                 .map(|ped| {
                     let ped = ped?;
                     here.insert(ped);
+                    if set.veiled(ped) {
+                        // Out of sight while its clothes go on: not here yet.
+                        return None;
+                    }
                     if let Some(&key) = self.looks.get(&ped) {
                         return Some(key);
                     }
