@@ -26,6 +26,7 @@ mod entry_hook;
 mod game_home;
 mod ghost_cars;
 mod game_phone;
+mod phone_held;
 mod game_picture;
 mod game_text;
 mod browse;
@@ -103,6 +104,7 @@ mod pool;
 mod pose;
 mod puppets;
 mod radio;
+mod server_radio;
 mod keys;
 mod microphones;
 mod ride;
@@ -119,8 +121,8 @@ mod voice {
         pub output: u16,
     }
     pub fn badge() -> bool { false }
-    pub const MIC_LEVELS: std::ops::RangeInclusive<u16> = 50..=400;
-    pub const OUTPUT_LEVELS: std::ops::RangeInclusive<u16> = 0..=200;
+    pub const MIC_LEVELS: std::ops::RangeInclusive<u16> = 50..=150;
+    pub const OUTPUT_LEVELS: std::ops::RangeInclusive<u16> = 0..=150;
     pub const LEVEL_STEP: u16 = 25;
     pub fn preferences() -> Preferences {
         Preferences::default()
@@ -159,6 +161,7 @@ mod quit;
 mod resources;
 mod god;
 mod ped_flags;
+mod ped_hide;
 mod ragdoll;
 mod script_map;
 mod tp;
@@ -190,6 +193,7 @@ mod world_markers;
 mod sky_cam;
 mod killer_cam;
 mod script_cam;
+mod screen_fx;
 mod fx_trace;
 mod switch_fx;
 mod game_notice;
@@ -264,7 +268,7 @@ pub(crate) fn is_ours(g: Guid) -> bool {
     state().spawned.iter().any(|s| s.guid == g)
 }
 
-const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | streams [download CODE|without CODE|cancel] | name [n] | rules | players | things [watch 1..60] | anim play <dict> <clip> [flags] [ms <n>] [move]|stop|clear|state|keys (a clip on your own ped) | gamephone [status|home|grid|add <name> <words>|remove <name>|hide <app>|show <app>|log on|off|events|take <app>|give <app>] (the game phone's home screen) | gametext [status|get <label>|set <label> <words>|clear <label>] (the game's texts) | settings | voice [on|off|hotmic [on/off]|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | quit | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
+const HELP: &str = "sixm: menu (the server browser, F8) | connect <ip> | servers | join <n> | join <host:port> <fingerprint> | site [url] | ui size [percent] | disconnect | streams [download CODE|without CODE|cancel] | name [n] | rules | players | things [watch 1..60] | anim play <dict> <clip> [flags] [ms <n>] [move]|stop|clear|state|keys (a clip on your own ped) | gamephone [status|held [log on|off]|held <#id> [put|task|create <state>|destroy]|home|grid|add <name> <words>|remove <name>|hide <app>|show <app>|log on|off|events|take <app>|give <app>] (the game phone's home screen) | gametext [status|get <label>|set <label> <words>|clear <label>] (the game's texts) | settings | voice [on|off|hotmic [on/off]|status|diag|mute <id>|unmute <id>] (hold N to talk nearby) | serverradio [on|off|status] (a server's own radio station in cars; off keeps it off) | tp <name or #id> (also /tp in chat) | ride (H beside another player's car) | bind [menu|console|ride <key>] | ping <id>|all | resources | quit | nui [status|release] | console [open|close] (F9 in game) | execute <command line> (as a resource command, the chat's /...) | spawn [model] [ahead m] | walker [ahead m] (spawn + walk 15 m on) | car [model] [ahead m] | \
 walk <id> <x> <y> <z> [speed] | walk <id> here|ahead <m> [speed] | stop <id> | health <id> [hp] | del <id>|all | list | \
 model (the player's) | obey <id> | puppets [on|off] | record <name>|stop | find [radius] (adopt a ped) | cars [radius] (models of vehicles near) | \
 update [now] (this build; load a newer one) | nameplates [perf] (names shown, and what they cost) | story [on|off] (switch between story mode and online; your last save loads) | share [model] [ahead m] (a shared car) | objects | npcs (the shared population) | handover [off] (NPCs your game culls go on in another game that sees them) | traffic (cars by distance, empty ones, drivers, ghost cars taken away) | ghosts [off] (take away empty cars moving near you) | doorprobe [metres] | dooropen [ratio] | iplnear [metres] | crashcam (the crash camera, kept off online) | slowtime (menus, scripts, focus and Wasted don't slow time online) | drop <id> | fights | spawnpoint [clear] | pause [status|trace] (the game's pause flags; who asked for a pause) | skycam [on|off|test|sound|clear|stop] (the sky camera for long teleports and server switches) | killcam [on|off|status|test] (the view turns to whoever killed you) | fxtrace start|stop (records the natives the game calls, for developers)";
@@ -340,6 +344,8 @@ fn main(m: Mod, provider: *const ()) {
     m.on_unload(microphones::stop);
     voice::start(&m);
     m.on_unload(voice::stop);
+    server_radio::start(&m);
+    m.on_unload(server_radio::stop);
     if native_task_order::active() { m.log("native task order: native lock -> task registry -> entity"); }
     crashfix::apply(&m);
     live_pause::start(&m);
@@ -408,6 +414,7 @@ fn main(m: Mod, provider: *const ()) {
         sky_cam::tick(&ticker);
         killer_cam::tick(&ticker);
         script_cam::tick(&ticker);
+        ped_hide::tick(&ticker);
         fx_trace::tick(&ticker);
         far_cars::finish_frame(&ticker);
         timed(&ticker, "skin", || skin::tick(&ticker));
@@ -436,6 +443,7 @@ fn main(m: Mod, provider: *const ()) {
         timed(&ticker, "car lights", || car_lights::tick(&ticker));
         timed(&ticker, "car keys", || car_keys::tick(&ticker));
         timed(&ticker, "phone", || game_phone::tick(&ticker));
+        timed(&ticker, "phone held", || phone_held::tick(&ticker));
         timed(&ticker, "home", || game_home::tick(&ticker));
         timed(&ticker, "text", game_text::tick);
         timed(&ticker, "picture", game_picture::tick);
@@ -748,7 +756,10 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "help" => Ok(HELP.into()),
         "held" => held::command(m, &w.collect::<Vec<_>>()),
         "anim" => anim::command(m, &w.collect::<Vec<_>>()),
-        "gamephone" => game_phone::command(m, &w.collect::<Vec<_>>()),
+        "gamephone" => match w.collect::<Vec<_>>().as_slice() {
+            ["held", id, rest @ ..] if id.starts_with('#') => phone_held::on_ped(m, find(id)?.guid, rest),
+            args => game_phone::command(m, args),
+        },
         "gametext" => game_text::command(&w.collect::<Vec<_>>()),
         "things" => things::command(m, &w.collect::<Vec<_>>()),
         "peoplestate" => {
@@ -786,6 +797,7 @@ pub(crate) fn command(m: &Mod, line: &str) -> Result<String, String> {
         "streams" => net::streams(w.next(),w.next()),
         "disconnect" => Ok(if net::disconnect_and_clear(m) { "disconnected".into() } else { "was not connected".into() }),
         "players" => Ok(net::players()),
+        "serverradio" => server_radio::command(m, w.next()),
         "voice" if resources::voice_running() => voice::command(m, w.next(), w.next()),
         "voice" => Err("This server isn't running the voice resource.".into()),
         "tp" => {
