@@ -262,6 +262,16 @@ pub fn worn(m: &Mod, ped: Guid) -> Option<Vec<u32>> {
 }
 
 fn worn_slots(m: &Mod, ped: Guid) -> Option<Vec<(u32, u32)>> {
+    worn_slots_within(m, ped, wire_items())
+}
+
+/// Most pieces read off a copy to find what a new look displaces. A copy made in
+/// a street model's own outfit (often 40+ pieces) wears that and the owner's look
+/// at once: capped at the wire's size the read gave up, nothing old came off, and
+/// the model's own top stayed over the owner's for good.
+const COPY_WARDROBE: usize = 512;
+
+fn worn_slots_within(m: &Mod, ped: Guid, cap: usize) -> Option<Vec<(u32, u32)>> {
     let base = base()?;
     let handle = read::<u32>(ped_object(base, ped)? + 156)?;
     // SAFETY: the title's lookup of a ped's inventory by its handle.
@@ -288,7 +298,7 @@ fn worn_slots(m: &Mod, ped: Guid) -> Option<Vec<(u32, u32)>> {
             if hash != 0 && !items.contains(&(slot, hash)) && wearing(m, ped, hash)? {
                 items.push((slot, hash));
                 // Partial wardrobes must not cause removal of omitted garments.
-                if items.len() > wire_items() { return None; }
+                if items.len() > cap { return None; }
             }
         }
     }
@@ -754,6 +764,8 @@ pub struct Dressed {
     hat: hat::Replica,
     /// A person a script placed, not another player's copy.
     placed: bool,
+    /// The look a copy last had its other clothes taken off for.
+    stripped_for: Vec<u32>,
 }
 
 impl Dressed {
@@ -802,6 +814,16 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
     dressed.hat.sync(m, ped, model, &dressed.items, now);
     if !full { return; } // a prop retry must not advance clothing queues or variant budgets
     dressed.checked = Some(now);
+    // A copy of another player: what its owner took off comes off here too,
+    // once per look, and only from a whole look (one at the wire's cap may be cut).
+    if !dressed.placed && !items.is_empty() && items.len() < wire_items() && dressed.stripped_for != items {
+        dressed.stripped_for = items.to_vec();
+        match strip::strip_unwanted(ped, items) {
+            Ok(s) if s.off > 0 => m.log(&format!("outfit: a copy's new look took {} clothing categories off first", s.off)),
+            Ok(_) => {}
+            Err(why) => m.log(&format!("outfit: a copy's other clothes stay on: {why}")),
+        }
+    }
     let waiting = dressed.hat.waiting;
     let mut put = 0;
     let mut on = 0;
@@ -876,12 +898,21 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
     // Never blindly strip a ped or touch a component with an unreadable status.
     if on == items.len() {
         if !items.is_empty() {
-            if let Some(slots) = worn_slots(m, ped) {
-                for old in displaced(&slots, items) {
-                    if waiting != Some(old) && !dressed.managed.contains(&old) && wearing(m, ped, old) == Some(true) {
-                        m.call(n::_REMOVE_CLOTHING_ITEM_FROM_PED, &Args::new().guid(ped).hash(old));
+            match worn_slots_within(m, ped, COPY_WARDROBE) {
+                Some(slots) => {
+                    let mut off = 0;
+                    for old in displaced(&slots, items) {
+                        if waiting != Some(old) && !dressed.managed.contains(&old) && wearing(m, ped, old) == Some(true) {
+                            m.call(n::_REMOVE_CLOTHING_ITEM_FROM_PED, &Args::new().guid(ped).hash(old));
+                            off += 1;
+                        }
+                    }
+                    if off > 0 {
+                        m.log(&format!("outfit: a copy's look took {off} old piece(s) off (it wore {})", slots.len()));
                     }
                 }
+                None if !same => m.log("outfit: a copy's wardrobe can't be read; old pieces stay on"),
+                None => {}
             }
         }
         dressed.managed.retain(|&old| {
