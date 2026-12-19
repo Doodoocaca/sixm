@@ -180,6 +180,27 @@ pub(super) fn plan_stale(worn: &[(u32, u32)], wanted: &[u32]) -> Result<Stale, &
     Ok(stale)
 }
 
+/// Whether `sent` names every piece a copy could ever take off for it: each
+/// piece `drawn` on the owner (item, category, read with nothing left out) in a
+/// clothing category or a body layer. A piece the variant read skipped, or one
+/// that can't be read, leaves the look not whole, so nothing comes off a copy
+/// that may still wear it.
+pub(super) fn covers(drawn: &[(u32, u32)], sent: &[u32]) -> bool {
+    let clothes = categories();
+    let layers: Vec<u32> = BODY.iter().flatten().copied().collect();
+    let has_body = BODY.iter().any(|[up, down]| drawn.iter().any(|&(_, c)| c == *up) && drawn.iter().any(|&(_, c)| c == *down));
+    has_body
+        && drawn
+            .iter()
+            .filter(|(_, cat)| clothes.contains(cat) || layers.contains(cat))
+            .all(|&(item, _)| item != 0 && sent.contains(&item))
+}
+
+/// [`covers`] for our own player as drawn now; false when it can't be read.
+pub(super) fn covered(ped: Guid, sent: &[u32]) -> bool {
+    variants::with_drawn_categories(ped, |_, _, drawn| Some(covers(drawn, sent))).unwrap_or(false)
+}
+
 /// Reads what [`plan_stale`] names on a copy, or why it can't be read now.
 pub(super) fn stale(ped: Guid, wanted: &[u32]) -> Result<Stale, String> {
     variants::with_drawn_categories(ped, |_, _, worn| Some(plan_stale(worn, wanted).map_err(|why| why.to_owned())))

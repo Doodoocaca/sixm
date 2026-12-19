@@ -1060,6 +1060,37 @@ fn a_look_is_whole_only_when_the_drawn_read_fit_and_nothing_was_carried() {
 }
 
 #[test]
+fn a_drawn_piece_the_variant_read_skips_leaves_the_look_not_whole() {
+    let j = crate::game_text::joaat;
+    let (base_top, base_bottom, shirts, pants) = (j("basetops"), j("basebottoms"), j("shirts"), j("pants"));
+    // Drawn on the owner, read with nothing left out: body 1 and 2, a t-shirt 3,
+    // trousers 4, and a shirt 9 over it whose variant is neither named nor base.
+    let drawn = [(1, base_top), (2, base_bottom), (3, shirts), (4, pants), (9, shirts)];
+    // The variant read, as `ordinary_records` classifies each record (variant,
+    // named?, base?): 9 is dropped, and nothing says so.
+    let reads = [(1, (0, false, true)), (2, (0, false, true)), (3, (7, true, false)), (4, (0, false, true)), (9, (5, false, false))];
+    let records: Vec<(u32, Option<u32>)> = reads.iter()
+        .filter_map(|&(item, (v, named, base))| variants::classified_variant(v, named, base).map(|key| (item, key)))
+        .collect();
+    assert!(!records.iter().any(|&(item, _)| item == 9));
+    let (ids, _) = confirmed_render(records, |_| Some(true)).expect("read");
+    // The merge alone sees a fitting drawn read with nothing carried: whole, by its lights.
+    let (items, _, merged) = merge_sources_whole(MOST, Some(vec![]), Some(&ids), None, &[], |_| None);
+    let items = items.expect("sent");
+    assert!(merged);
+    assert_eq!(items, vec![1, 2, 3, 4]);
+    // The full drawn read finds 9 missing: not whole, so a copy still in 9 keeps it.
+    assert!(!strip::covers(&drawn, &items));
+    // Every drawn clothing and body piece named: whole.
+    assert!(strip::covers(&drawn, &[1, 2, 3, 4, 9]));
+    // A piece that can't be read, or no body at all: never whole.
+    assert!(!strip::covers(&[(1, base_top), (2, base_bottom), (0, shirts)], &[1, 2]));
+    assert!(!strip::covers(&[(3, shirts)], &[3]));
+    // Pieces outside clothing and body (a head, hair) need not be named.
+    assert!(strip::covers(&[(1, base_top), (2, base_bottom), (13, j("heads"))], &[1, 2]));
+}
+
+#[test]
 fn the_same_clothes_read_whole_are_sent_again_once() {
     let mut c = Capture::default();
     // First read, from the fallback.
@@ -1359,7 +1390,9 @@ pub fn changed(m: &Mod) -> Option<(Vec<u32>,Option<larp_net::proto::LookVariants
     if !capture.hat.apply(back, captured.as_ref().map(|(ids,_)| ids.as_slice()),
         capture.last.as_deref().unwrap_or_default(), &mut sample, |id| wearing(m,ped,id)) { return None; }
     // The hat's own evidence changed the list: it is no longer the read.
-    let whole = whole && sample == read;
+    // And the variant read leaves out pieces it can't classify: only a list
+    // that names every drawn piece a copy could take off is whole.
+    let whole = whole && sample == read && sample.as_deref().is_some_and(|items| strip::covered(ped, items));
     let variants = captured.map(|(_,pairs)| pairs);
     let absent = capture.hat.absent;
     if absent.is_some() { capture.empty_seen = true; }
