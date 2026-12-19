@@ -766,8 +766,10 @@ pub struct Dressed {
     placed: bool,
     /// The look a copy last had its other clothes taken off for.
     stripped_for: Vec<u32>,
-    /// Passes that left this look's stale pieces on or unread: see [`take_off_stale`].
+    /// Passes that left this look's stale pieces on or unread, and when the
+    /// next may run: see [`take_off_stale`].
     strip_tries: u8,
+    strip_after: Option<Instant>,
 }
 
 impl Dressed {
@@ -812,6 +814,7 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
         dressed.variant_attempts.clear();
         dressed.tries = 0;
         dressed.strip_tries = 0;
+        dressed.strip_after = None;
         dressed.said = None;
     }
     dressed.hat.sync(m, ped, model, &dressed.items, now);
@@ -942,18 +945,36 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
     dressed.items = items.to_vec();
 }
 
-/// How many passes a copy's stale pieces get before they are left as they are.
+/// Passes a copy's stale pieces get one after another; after them, one
+/// every [`STRIP_BACKOFF`] for as long as the body and look stay the same.
 const STRIP_TRIES: u8 = 6;
+const STRIP_BACKOFF: Duration = Duration::from_secs(30);
+
+/// After a pass that didn't finish: when the next may run. The first
+/// [`STRIP_TRIES`] go at once, the rest [`STRIP_BACKOFF`] apart, so a read
+/// that works later still finishes the strip. True the first time it slows.
+fn strip_later(tries: &mut u8, after: &mut Option<Instant>, now: Instant) -> bool {
+    *tries = tries.saturating_add(1);
+    if *tries < STRIP_TRIES { return false; }
+    *after = Some(now + STRIP_BACKOFF);
+    *tries == STRIP_TRIES
+}
 
 /// A copy of another player, its owner's look confirmed on: what its owner
-/// took off comes off here too, piece by piece (only a whole look: one at the
-/// wire's cap may be cut). The look counts as done only once a read finds
-/// nothing stale and nothing unread; a failed read, an unread piece or one
-/// just asked off is looked at again on the next pass, for the same body and
-/// look, up to [`STRIP_TRIES`] passes.
+/// took off comes off here too, piece by piece, and only from a whole look
+/// ([`strip::plan_stale`]). The look counts as done once a read finds nothing
+/// stale and nothing unread, or shows the look isn't whole; a failed read, an
+/// unread piece or one just asked off is looked at again (see [`strip_later`]).
 fn take_off_stale(m: &Mod, ped: Guid, items: &[u32], waiting: Option<u32>, dressed: &mut Dressed) {
+    let now = Instant::now();
+    if dressed.strip_after.is_some_and(|at| now < at) { return; }
     let left = match strip::stale(ped, items) {
         Ok(s) if s.items.is_empty() && s.unread == 0 => {
+            dressed.stripped_for = items.to_vec();
+            return;
+        }
+        Err(why) if why == strip::NOT_WHOLE => {
+            m.log(&format!("outfit: a copy's other clothes stay on: {why}"));
             dressed.stripped_for = items.to_vec();
             return;
         }
@@ -972,11 +993,29 @@ fn take_off_stale(m: &Mod, ped: Guid, items: &[u32], waiting: Option<u32>, dress
         }
         Err(why) => why,
     };
-    dressed.strip_tries += 1;
-    if dressed.strip_tries >= STRIP_TRIES {
-        m.log(&format!("outfit: a copy's other clothes stay as they are after {STRIP_TRIES} passes ({left})"));
-        dressed.stripped_for = items.to_vec();
+    if strip_later(&mut dressed.strip_tries, &mut dressed.strip_after, now) {
+        m.log(&format!("outfit: a copy's other clothes not done after {STRIP_TRIES} passes ({left}); trying every {} s", STRIP_BACKOFF.as_secs()));
     }
+}
+
+#[test]
+fn a_copy_strip_that_does_not_finish_slows_down_and_never_stops() {
+    let now = Instant::now();
+    let (mut tries, mut after) = (0, None);
+    for _ in 1..STRIP_TRIES {
+        assert!(!strip_later(&mut tries, &mut after, now));
+        assert_eq!(after, None, "the first passes go at once");
+    }
+    assert!(strip_later(&mut tries, &mut after, now), "said once, when it slows");
+    assert_eq!(after, Some(now + STRIP_BACKOFF));
+    // Still the same body and look much later: still tried, never sealed.
+    let later = now + STRIP_BACKOFF * 10;
+    assert!(!strip_later(&mut tries, &mut after, later));
+    assert_eq!(after, Some(later + STRIP_BACKOFF));
+    // A count past its type's end doesn't wrap back to quick passes.
+    tries = u8::MAX;
+    assert!(!strip_later(&mut tries, &mut after, later));
+    assert_eq!(tries, u8::MAX);
 }
 
 /// An unmanaged item may be displaced only by a verified wanted piece in

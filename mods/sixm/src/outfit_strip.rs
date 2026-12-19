@@ -144,16 +144,29 @@ pub(super) fn strip(ped: Guid, may_go: Option<&[u32]>) -> Result<Stripped, Strin
 /// them, and a shirt over the owner's top stays in sight for good. Only those
 /// pieces go: a wanted piece in the same category stays on. Body, face and
 /// hair are never named.
+///
+/// Only from a whole look: one sent from the owner's wardrobe alone (what is
+/// drawn did not fit on the wire, or could not be read) leaves out pieces
+/// still worn. The proof is the copy's own body layers in `wanted`: they are
+/// sent only with everything drawn (`merge_sources_within`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Stale {
     pub(super) items: Vec<u32>,
     pub(super) unread: usize,
 }
 
+/// Why nothing may come off a copy.
+pub(super) const NOT_WHOLE: &str = "its owner's look came without what is drawn on them";
+
 pub(super) fn plan_stale(worn: &[(u32, u32)], wanted: &[u32]) -> Result<Stale, &'static str> {
     let has = |c: u32| worn.iter().any(|&(_, cat)| cat == c);
     if !BODY.iter().any(|[up, down]| has(*up) && has(*down)) {
         return Err("this model has no body under its clothes");
+    }
+    let layers: Vec<u32> = BODY.iter().flatten().copied().collect();
+    let body: Vec<u32> = worn.iter().filter(|(_, cat)| layers.contains(cat)).map(|&(item, _)| item).collect();
+    if body.is_empty() || body.iter().any(|item| *item == 0 || !wanted.contains(item)) {
+        return Err(NOT_WHOLE);
     }
     let clothes = categories();
     let mut stale = Stale { items: Vec::new(), unread: 0 };
@@ -218,8 +231,14 @@ mod tests {
         let unread = [(1, base_top), (2, base_bottom), (0, shirts), (10, shirts)];
         assert_eq!(plan_stale(&unread, &[1, 2, 10]), stale(vec![], 1));
         // Body, face and hair never go, and nothing does on a model with no body.
-        assert_eq!(plan_stale(&worn, &[]), stale(vec![10, 11, 12], 0));
+        assert_eq!(plan_stale(&worn, &[1, 2]), stale(vec![10, 11, 12], 0));
         assert!(plan_stale(&[(10, shirts)], &[]).is_err());
+        // A look sent from the wardrobe alone has no body layers: it may leave out
+        // pieces still worn, so nothing comes off.
+        assert_eq!(plan_stale(&worn, &[11, 12]), Err(NOT_WHOLE));
+        assert_eq!(plan_stale(&worn, &[1, 11, 12]), Err(NOT_WHOLE));
+        let unread_body = [(0, base_top), (2, base_bottom), (10, shirts)];
+        assert_eq!(plan_stale(&unread_body, &[2]), Err(NOT_WHOLE));
     }
 
     #[test]
