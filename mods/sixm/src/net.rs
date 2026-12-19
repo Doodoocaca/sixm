@@ -1717,6 +1717,9 @@ pub fn tick(m: &Mod) {
     if crate::tp::busy() {
         puppets::unseen::suspend(client);
         crate::timed(m, "net/tp", || crate::tp::underway(m, client));
+        // Nothing below runs on a move, our pose included: without this, others
+        // see us stand where we were until it ends (a respawn's body on the ground).
+        crate::pose::while_held(client);
         return;
     }
     let view = loopback(m, frame_view(client));
