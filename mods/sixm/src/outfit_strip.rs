@@ -137,51 +137,40 @@ pub(super) fn strip(ped: Guid, may_go: Option<&[u32]>) -> Result<Stripped, Strin
     done.unwrap_or_else(|| Err("your clothes cannot be read now".into()))
 }
 
-/// What to take off a copy so it wears what its owner wears: each clothing
-/// category drawn on it that holds a piece not in `wanted` (the owner's whole
-/// drawn look). The owner took those off with [`strip`] before dressing; a copy
-/// made in its model's own outfit still has them, and a shirt over the owner's
-/// top stays in sight for good. Wanted pieces in such a category come off too
-/// and are put on again by the next dressing pass. A category with a piece
-/// that can't be read stays as it is.
-pub(super) fn plan_unwanted(worn: &[(u32, u32)], wanted: &[u32]) -> Result<Vec<u32>, &'static str> {
+/// What a copy wears that its owner doesn't: the readable pieces in its
+/// clothing categories that aren't in `wanted` (the owner's whole drawn look),
+/// and how many pieces there couldn't be read. The owner took those off with
+/// [`strip`] before dressing; a copy made in its model's own outfit still has
+/// them, and a shirt over the owner's top stays in sight for good. Only those
+/// pieces go: a wanted piece in the same category stays on. Body, face and
+/// hair are never named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Stale {
+    pub(super) items: Vec<u32>,
+    pub(super) unread: usize,
+}
+
+pub(super) fn plan_stale(worn: &[(u32, u32)], wanted: &[u32]) -> Result<Stale, &'static str> {
     let has = |c: u32| worn.iter().any(|&(_, cat)| cat == c);
     if !BODY.iter().any(|[up, down]| has(*up) && has(*down)) {
         return Err("this model has no body under its clothes");
     }
-    let in_cat = |c: u32| worn.iter().filter(move |&&(_, cat)| cat == c).map(|&(item, _)| item);
-    let mut off: Vec<u32> = categories()
-        .into_iter()
-        .filter(|&c| has(c) && in_cat(c).all(|i| i != 0) && in_cat(c).any(|i| !wanted.contains(&i)))
-        .collect();
-    off.sort_unstable();
-    off.dedup();
-    Ok(off)
+    let clothes = categories();
+    let mut stale = Stale { items: Vec::new(), unread: 0 };
+    for &(item, _) in worn.iter().filter(|(_, cat)| clothes.contains(cat)) {
+        if item == 0 {
+            stale.unread += 1;
+        } else if !wanted.contains(&item) && !stale.items.contains(&item) {
+            stale.items.push(item);
+        }
+    }
+    Ok(stale)
 }
 
-/// Takes off a copy's clothing categories [`plan_unwanted`] names.
-pub(super) fn strip_unwanted(ped: Guid, wanted: &[u32]) -> Result<Stripped, String> {
-    let b = base().ok_or("clothes cannot be changed on this game build")?;
-    if !read::<[u8; 30]>(b + REMOVE).is_some_and(|got| starts_right(&got)) {
-        return Err("clothes cannot be taken off on this game build".into());
-    }
-    let done = variants::with_drawn_categories(ped, |b, obj, worn| {
-        let off = match plan_unwanted(worn, wanted) {
-            Ok(off) => off,
-            Err(why) => return Some(Err(why.to_owned())),
-        };
-        if !off.is_empty() {
-            let slice = Slice { categories: off.as_ptr(), count: off.len() as u32, reserved: 0 };
-            // SAFETY: as in `strip`: the game's removal by category, first
-            // bytes checked above, under the lock `with_drawn_categories` holds.
-            unsafe {
-                let remove: extern "system" fn(usize, *const Slice, usize, u64) = std::mem::transmute(b + REMOVE);
-                remove(obj, &slice, 0, FLAGS);
-            }
-        }
-        Some(Ok(Stripped { off: off.len(), kept: 0 }))
-    });
-    done.unwrap_or_else(|| Err("the copy's clothes cannot be read now".into()))
+/// Reads what [`plan_stale`] names on a copy, or why it can't be read now.
+pub(super) fn stale(ped: Guid, wanted: &[u32]) -> Result<Stale, String> {
+    variants::with_drawn_categories(ped, |_, _, worn| Some(plan_stale(worn, wanted).map_err(|why| why.to_owned())))
+        .unwrap_or_else(|| Err("the copy's clothes cannot be read now".into()))
 }
 
 /// The routine's first bytes as the build has them, or with VODKA's detour
@@ -212,22 +201,25 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_loses_only_the_categories_its_owner_no_longer_wears() {
+    fn a_copy_loses_only_the_pieces_its_owner_no_longer_wears() {
         let (shirts, tshirts, pants, heads) = (joaat("shirts"), joaat("tshirts"), joaat("pants"), joaat("heads"));
         let (base_top, base_bottom) = (joaat("basetops"), joaat("basebottoms"));
+        let stale = |items: Vec<u32>, unread: usize| Ok(Stale { items, unread });
         // The copy: its model's own shirt (10) over the owner's t-shirt (11), the owner's
         // trousers (12), a head (13) the owner has too, and its body.
         let worn = [(1, base_top), (2, base_bottom), (10, shirts), (11, tshirts), (12, pants), (13, heads)];
-        let owner = [1, 2, 11, 12, 13];
-        assert_eq!(plan_unwanted(&worn, &owner), Ok(vec![shirts]));
+        assert_eq!(plan_stale(&worn, &[1, 2, 11, 12, 13]), stale(vec![10], 0));
         // Wearing just what the owner wears: nothing comes off.
-        assert_eq!(plan_unwanted(&worn, &[1, 2, 10, 11, 12, 13]), Ok(vec![]));
-        // A piece that can't be read keeps its category on.
+        assert_eq!(plan_stale(&worn, &[1, 2, 10, 11, 12, 13]), stale(vec![], 0));
+        // A wanted piece sharing a category with a stale one stays on: only the stale one goes.
+        let mixed = [(1, base_top), (2, base_bottom), (10, shirts), (14, shirts)];
+        assert_eq!(plan_stale(&mixed, &[1, 2, 14]), stale(vec![10], 0));
+        // A piece that can't be read is counted, so the look is tried again.
         let unread = [(1, base_top), (2, base_bottom), (0, shirts), (10, shirts)];
-        assert_eq!(plan_unwanted(&unread, &[1, 2]), Ok(vec![]));
-        // Body, face and hair never come off, and nothing comes off a model with no body.
-        assert_eq!(plan_unwanted(&worn, &[]), Ok({ let mut v = vec![shirts, tshirts, pants]; v.sort_unstable(); v }));
-        assert!(plan_unwanted(&[(10, shirts)], &[]).is_err());
+        assert_eq!(plan_stale(&unread, &[1, 2, 10]), stale(vec![], 1));
+        // Body, face and hair never go, and nothing does on a model with no body.
+        assert_eq!(plan_stale(&worn, &[]), stale(vec![10, 11, 12], 0));
+        assert!(plan_stale(&[(10, shirts)], &[]).is_err());
     }
 
     #[test]

@@ -766,6 +766,8 @@ pub struct Dressed {
     placed: bool,
     /// The look a copy last had its other clothes taken off for.
     stripped_for: Vec<u32>,
+    /// Passes that left this look's stale pieces on or unread: see [`take_off_stale`].
+    strip_tries: u8,
 }
 
 impl Dressed {
@@ -809,21 +811,12 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
     if !same {
         dressed.variant_attempts.clear();
         dressed.tries = 0;
+        dressed.strip_tries = 0;
         dressed.said = None;
     }
     dressed.hat.sync(m, ped, model, &dressed.items, now);
     if !full { return; } // a prop retry must not advance clothing queues or variant budgets
     dressed.checked = Some(now);
-    // A copy of another player: what its owner took off comes off here too,
-    // once per look, and only from a whole look (one at the wire's cap may be cut).
-    if !dressed.placed && !items.is_empty() && items.len() < wire_items() && dressed.stripped_for != items {
-        dressed.stripped_for = items.to_vec();
-        match strip::strip_unwanted(ped, items) {
-            Ok(s) if s.off > 0 => m.log(&format!("outfit: a copy's new look took {} clothing categories off first", s.off)),
-            Ok(_) => {}
-            Err(why) => m.log(&format!("outfit: a copy's other clothes stay on: {why}")),
-        }
-    }
     let waiting = dressed.hat.waiting;
     let mut put = 0;
     let mut on = 0;
@@ -914,6 +907,9 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
                 None if !same => m.log("outfit: a copy's wardrobe can't be read; old pieces stay on"),
                 None => {}
             }
+            if !dressed.placed && items.len() < wire_items() && dressed.stripped_for != items {
+                take_off_stale(m, ped, items, waiting, dressed);
+            }
         }
         dressed.managed.retain(|&old| {
             if waiting == Some(old) || items.contains(&old) { return true; }
@@ -944,6 +940,43 @@ pub fn dress(m: &Mod, dressed: &mut Dressed, ped: Guid, model:u64, items: &[u32]
     dressed.variant_verified = variant_on;
     dressed.verified = on;
     dressed.items = items.to_vec();
+}
+
+/// How many passes a copy's stale pieces get before they are left as they are.
+const STRIP_TRIES: u8 = 6;
+
+/// A copy of another player, its owner's look confirmed on: what its owner
+/// took off comes off here too, piece by piece (only a whole look: one at the
+/// wire's cap may be cut). The look counts as done only once a read finds
+/// nothing stale and nothing unread; a failed read, an unread piece or one
+/// just asked off is looked at again on the next pass, for the same body and
+/// look, up to [`STRIP_TRIES`] passes.
+fn take_off_stale(m: &Mod, ped: Guid, items: &[u32], waiting: Option<u32>, dressed: &mut Dressed) {
+    let left = match strip::stale(ped, items) {
+        Ok(s) if s.items.is_empty() && s.unread == 0 => {
+            dressed.stripped_for = items.to_vec();
+            return;
+        }
+        Ok(s) => {
+            let mut off = 0;
+            for &old in &s.items {
+                if waiting != Some(old) {
+                    m.call(n::_REMOVE_CLOTHING_ITEM_FROM_PED, &Args::new().guid(ped).hash(old));
+                    off += 1;
+                }
+            }
+            if off > 0 {
+                m.log(&format!("outfit: a copy took off {off} piece(s) its owner doesn't wear"));
+            }
+            format!("{} stale, {} unread", s.items.len(), s.unread)
+        }
+        Err(why) => why,
+    };
+    dressed.strip_tries += 1;
+    if dressed.strip_tries >= STRIP_TRIES {
+        m.log(&format!("outfit: a copy's other clothes stay as they are after {STRIP_TRIES} passes ({left})"));
+        dressed.stripped_for = items.to_vec();
+    }
 }
 
 /// An unmanaged item may be displaced only by a verified wanted piece in
