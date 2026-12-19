@@ -1973,6 +1973,11 @@ const FLIGHT_LINE_EVERY: Duration = Duration::from_millis(100);
 /// A report's lines are for the connection they were asked on.
 static CONNECTION: AtomicU32 = AtomicU32::new(0);
 
+/// Which connection to a server this is ([`CONNECTION`]).
+pub(crate) fn connection() -> u32 {
+    CONNECTION.load(Ordering::Relaxed)
+}
+
 /// Why a report was not taken.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum NoReport {
